@@ -272,6 +272,63 @@ fn extension(base: Text) Text {
     return base[dot..];
 }
 
+pub const ResolveError = Allocator.Error || error{RelativeWorkingDirectory};
+
+/// Apply POSIX resolve rules from an explicit absolute working directory.
+/// The last absolute component resets the path. The caller frees the result.
+pub fn resolvePosixAlloc(allocator: Allocator, cwd: Text, parts: []const Text) ResolveError![]u8 {
+    if (!posix.isAbsolute(cwd)) return error.RelativeWorkingDirectory;
+    var base = cwd;
+    var tail = parts;
+    for (parts, 0..) |part, i| {
+        if (posix.isAbsolute(part)) {
+            base = part;
+            tail = parts[i + 1 ..];
+        }
+    }
+
+    var input: std.ArrayList(u8) = .empty;
+    defer input.deinit(allocator);
+    try input.appendSlice(allocator, base);
+    for (tail) |part| {
+        if (part.len == 0) continue;
+        try input.append(allocator, '/');
+        try input.appendSlice(allocator, part);
+    }
+    // Unlike normalize, resolve never preserves a trailing slash except at root.
+    const trimmed = std.mem.trimEnd(u8, input.items, "/");
+    return posix.normalizeAlloc(allocator, if (trimmed.len == 0) "/" else trimmed);
+}
+
+/// Return the POSIX route from one directory to another. Both arguments
+/// resolve from cwd. Equal paths produce an empty string. The caller frees it.
+pub fn relativePosixAlloc(allocator: Allocator, cwd: Text, from: Text, to: Text) ResolveError![]u8 {
+    const origin = try resolvePosixAlloc(allocator, cwd, &.{from});
+    defer allocator.free(origin);
+    const target = try resolvePosixAlloc(allocator, cwd, &.{to});
+    defer allocator.free(target);
+
+    // Compare components, so that e.g. "/app" and "/apple" only share root.
+    var left = std.mem.tokenizeScalar(u8, origin, '/');
+    var right = std.mem.tokenizeScalar(u8, target, '/');
+    while (left.peek()) |part| {
+        if (!std.mem.eql(u8, part, right.peek() orelse break)) break;
+        _ = left.next();
+        _ = right.next();
+    }
+    var result: std.ArrayList(u8) = .empty;
+    defer result.deinit(allocator);
+    while (left.next() != null) {
+        if (result.items.len != 0) try result.append(allocator, '/');
+        try result.appendSlice(allocator, "..");
+    }
+    while (right.next()) |part| {
+        if (result.items.len != 0) try result.append(allocator, '/');
+        try result.appendSlice(allocator, part);
+    }
+    return result.toOwnedSlice(allocator);
+}
+
 pub const posix = Dialect.posix;
 pub const win32 = Dialect.win32;
 

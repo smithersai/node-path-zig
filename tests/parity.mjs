@@ -83,3 +83,27 @@ for (const [dialect, p] of Object.entries({ posix, win32 })) {
 if (failures) console.error(Object.fromEntries(seen))
 assert.equal(failures, 0)
 console.log('Node', process.version, 'matched', examples.length * 2, 'cases across both dialects, 8 operations each')
+
+// Resolve each side from an explicit absolute directory, even for empty parts.
+// A process with a different working directory must produce the same answers.
+for (let start = 0; start < examples.length; start += 1000) {
+  const batch = examples.slice(start, start + 1000).map((parts, i) => ({
+    dialect: 'posix', parts, cwd: ['/', '/work/app', '//work/a/../b/'][i % 3],
+  }))
+  const result = spawnSync(executable, [], {
+    input: JSON.stringify(batch), encoding: 'utf8', maxBuffer: 16 * 1024 * 1024,
+  })
+  assert.ifError(result.error)
+  assert.equal(result.status, 0, result.stderr)
+  const actual = JSON.parse(result.stdout)
+  assert.equal(actual.length, batch.length)
+  for (const [i, { cwd, parts }] of batch.entries()) {
+    const [from = '', to = ''] = parts
+    const expected = {
+      resolved: posix.resolve(cwd, ...parts),
+      relative: posix.relative(posix.resolve(cwd, from), posix.resolve(cwd, to)),
+    }
+    assert.deepEqual(actual[i], expected, JSON.stringify({ cwd, parts, expected, actual: actual[i] }))
+  }
+}
+console.log('POSIX resolution and relative paths matched', examples.length, 'input lists')

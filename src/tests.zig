@@ -5,7 +5,7 @@ const p = path.posix;
 const w = path.win32;
 const Text = []const u8;
 
-fn expectOwned(expected: Text, actual: std.mem.Allocator.Error![]u8) !void {
+fn expectOwned(expected: Text, actual: path.ResolveError![]u8) !void {
     const s = try actual;
     defer t.allocator.free(s);
     try t.expectEqualStrings(expected, s);
@@ -139,4 +139,40 @@ fn exercise(a: std.mem.Allocator) !void {
 
 test "allocation failure frees all intermediate buffers" {
     try t.checkAllAllocationFailures(t.allocator, exercise, .{});
+}
+
+test "resolve resets at the last absolute part and keeps only the root slash" {
+    const a = t.allocator;
+    try expectOwned("/a", path.resolvePosixAlloc(a, "//a/b/..", &.{}));
+    try expectOwned("/", path.resolvePosixAlloc(a, "/", &.{ "b/", "../", "", ".." }));
+    try expectOwned("/tmp", path.resolvePosixAlloc(a, "/home", &.{ "/x", "site", "///tmp/", "" }));
+    try expectOwned("/home/x\\y", path.resolvePosixAlloc(a, "/home", &.{ "", "a/../x\\y", "." }));
+    try expectOwned("/home/root", path.resolvePosixAlloc(a, "/home/user", &.{ "..", "root/" }));
+}
+
+test "relative compares whole components after resolving both paths" {
+    const a = t.allocator;
+    try expectOwned("", path.relativePosixAlloc(a, "/tmp", "x", "x/y/.."));
+    try expectOwned("", path.relativePosixAlloc(a, "/", "", "//"));
+    try expectOwned("..", path.relativePosixAlloc(a, "/", "/src/lib", "/src"));
+    try expectOwned("src/lib", path.relativePosixAlloc(a, "/", "/", "/src/lib/"));
+    try expectOwned("../..", path.relativePosixAlloc(a, "/", "/src/lib", "/"));
+    try expectOwned("../apple", path.relativePosixAlloc(a, "/repo", "app", "apple"));
+    try expectOwned("../../out/🐈", path.relativePosixAlloc(a, "/repo/pkg", "a/中", "out/🐈"));
+    try expectOwned("../é", path.relativePosixAlloc(a, "/", "é", "é"));
+}
+
+test "the working directory is required even when a path is absolute" {
+    try t.expectError(error.RelativeWorkingDirectory, path.resolvePosixAlloc(t.allocator, "tmp", &.{"/x"}));
+    try t.expectError(error.RelativeWorkingDirectory, path.relativePosixAlloc(t.allocator, "", "/", "/"));
+}
+
+fn exerciseResolve(a: std.mem.Allocator) !void {
+    const route = try path.relativePosixAlloc(a, "/repo", "src/core/example", "lib/build/assets");
+    defer a.free(route);
+    try t.expectEqualStrings("../../../lib/build/assets", route);
+}
+
+test "relative frees all partial paths after allocation failure" {
+    try t.checkAllAllocationFailures(t.allocator, exerciseResolve, .{});
 }
